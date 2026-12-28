@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#202631">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Splunk Trainer">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Splunk Admin Trainer</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="icon" href="./icons/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./core.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#app">Przejdź do treści</a>
+  <header id="topbar" class="topbar">
+    <div class="topbar-inner">
+      <button id="brand" class="brand" type="button" aria-label="Strona główna">
+        <span class="brand-mark" aria-hidden="true">SA</span>
+        <span class="brand-copy"><strong>Splunk Admin Trainer</strong><small>SPLK-1003 · prywatny trener</small></span>
+      </button>
+      <span id="connectivity" class="connection" role="status">Uruchamianie</span>
+    </div>
+  </header>
+  <main id="app" tabindex="-1" aria-label="Treść aplikacji"><div class="loading">Wczytywanie danych…</div></main>
+  <nav id="bottom-nav" class="bottom-nav" aria-label="Nawigacja"></nav>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <input id="import-file" type="file" accept=".json,application/json" hidden>
+  <noscript>Do działania aplikacji potrzebny jest JavaScript.</noscript>
+</body>
+</html>

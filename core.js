@@ -6,7 +6,8 @@
   else root.TrainerCore = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
-  const VERSION = 1;
+  const VERSION = 1; // Persistent schema stays compatible with 1.0.0.
+  const APP_VERSION = '1.1.0';
   const STATUSES = new Set(['SPRAWDZONE','WARUNKOWE','WADLIWE','NIEJEDNOZNACZNE','WIELE_POPRAWNYCH','DO_WERYFIKACJI','BRAK']);
   const MODES = new Set(['classic','quick','quiz','random','mistakes','favorites','exam']);
   const EXAM_COUNT = 56, EXAM_MINUTES = 57;
@@ -64,6 +65,48 @@
   }
   function equalSet(a,b) {return a.length===b.length&&unique(a)&&a.every(x=>b.includes(x));}
   function grade(q,selected) {return isScorable(q)?(equalSet(selected,q.answerIds)?'correct':'wrong'):'unscored';}
+  // Only reliable or explicitly conditional complete keys support comparison.
+  // Other audit statuses can have candidates, not an authoritative key.
+  function feedbackKind(q) {
+    if(!q.answerIds.length||q.options.length<2) return 'unknown';
+    if(q.status==='SPRAWDZONE') return 'verified';
+    if(q.status==='WARUNKOWE') return 'conditional';
+    return 'unknown';
+  }
+  function compareKey(q,selected) {
+    if(!selected.length||feedbackKind(q)==='unknown') return null;
+    return equalSet(selected,q.answerIds)?'match':'mismatch';
+  }
+  function needsReview(q,t) {
+    return !!t&&(isScorable(q)?t.last==='wrong':feedbackKind(q)!=='unknown'&&t.practice?.last==='mismatch');
+  }
+  function sessionMistake(q,r) {
+    return !!r?.graded&&(r.result==='wrong'||compareKey(q,r.selected)==='mismatch');
+  }
+  function practiceSummary(db,s) {
+    const qmap=new Map(db.questions.map(q=>[q.id,q]));
+    const summary={answered:0,matches:0,mismatches:0,unknown:0};
+    for(const id of s.queue) {
+      const r=s.responses[id];
+      if(!r?.graded||!r.selected.length) continue;
+      summary.answered++;
+      const result=compareKey(qmap.get(id),r.selected);
+      if(result==='match') summary.matches++;
+      else if(result==='mismatch') summary.mismatches++;
+      else summary.unknown++;
+    }
+    return summary;
+  }
+  function recordPractice(p,q,selected) {
+    // Scorable attempts already have a separate, unchanged history.
+    if(isScorable(q)) return;
+    const verdict=compareKey(q,selected);
+    if(!verdict) return;
+    const t=statFor(p,q.id);
+    if(!t.practice) t.practice={matches:0,mismatches:0,last:null};
+    t.practice[verdict==='match'?'matches':'mismatches']++;
+    t.practice.last=verdict;
+  }
   function statFor(p,id) {
     if(!own(p.stats,id)) p.stats[id]={reviewed:false,attempts:0,correct:0,wrong:0,last:null,favorite:false,lastAt:0};
     return p.stats[id];
@@ -77,7 +120,7 @@
   }
   function pool(db,p,mode,domain=p.domain,bank=p.bank) {
     return getBank(db,bank).filter(q=> q.status!=='BRAK' && (domain==='all'||q.domain===domain) && (!modeInteractive(mode)||q.options.length>0) &&
-      (mode!=='mistakes'||(isScorable(q)&&p.stats[q.id]?.last==='wrong')) &&
+      (mode!=='mistakes'||needsReview(q,p.stats[q.id])) &&
       (mode!=='favorites'||p.stats[q.id]?.favorite===true));
   }
   function weightedAllocation(domains,count,capacity=null) {
@@ -104,10 +147,17 @@
   }
   function startSession(db,p,mode,opts={}) {
     assert(MODES.has(mode),'Nieznany tryb.');
-    const now=opts.now??Date.now(),rng=opts.rng??Math.random,bank=p.bank,domain=mode==='exam'?'all':p.domain;
+    const now=opts.now??Date.now(),rng=opts.rng??Math.random,bank=opts.bank??p.bank,domain=mode==='exam'?'all':(opts.domain??p.domain);
+    assert(['full','reduced'].includes(bank)&&(domain==='all'||isDomain(domain)||domain==='OUT'||domain==='NONE'),'Nieprawidłowy zakres sesji.');
     const qmap=new Map(db.questions.map(q=>[q.id,q]));
     const plan=mode==='exam'?examPlan(db,bank,EXAM_COUNT,rng):null;
     let queue=plan?plan.queue:pool(db,p,mode,domain,bank).map(q=>q.id);
+    if(opts.ids!==undefined) {
+      assert(mode==='mistakes'&&Array.isArray(opts.ids)&&unique(opts.ids),'Nieprawidłowa kolejka powtórki.');
+      const allowed=new Set(getBank(db,bank).filter(q=>q.status!=='BRAK'&&feedbackKind(q)!=='unknown'&&(domain==='all'||q.domain===domain)).map(q=>q.id));
+      assert(opts.ids.every(id=>allowed.has(id)),'Pytanie spoza zakresu powtórki.');
+      queue=opts.ids.slice();
+    }
     if(mode==='random'||(mode!=='exam'&&p.shuffleQuestions)) queue=shuffle(queue,rng);
     assert(queue.length>0,'Brak pozycji w wybranym zakresie.');
     assert(mode!=='exam'||queue.length===EXAM_COUNT,'Za mało punktowanych pytań na pełny egzamin próbny.');
@@ -131,7 +181,7 @@
     const r=responseFor(s,q.id);
     if(r.graded) return r.result;
     assert(r.selected.length>0,'Zaznacz odpowiedź.');
-    r.result=grade(q,r.selected); r.graded=true; r.revealed=true; r.seen=true; record(p,q,r.result,now);
+    r.result=grade(q,r.selected); r.graded=true; r.revealed=true; r.seen=true; record(p,q,r.result,now);recordPractice(p,q,r.selected);
     return r.result;
   }
   function finish(db,p,s,now=Date.now()) {
@@ -146,15 +196,16 @@
       else summary.unanswered++;
     }
     summary.scored=summary.correct+summary.wrong;
+    if(modeInteractive(s.mode)&&s.mode!=='exam') summary.practice=practiceSummary(db,s);
     s.finished=true;s.endedAt=now;s.summary=summary;
     if(modeInteractive(s.mode)) p.history=[...p.history,summary].slice(-100);
     return summary;
   }
   function bankStats(db,p,bank=p.bank,domain='all') {
     const items=getBank(db,bank).filter(q=>(domain==='all'||q.domain===domain)&&q.status!=='BRAK');
-    let reviewed=0,attempts=0,correct=0,wrong=0,favorites=0,mistakes=0,eligible=0;
-    for(const q of items) {const t=p.stats[q.id];if(isScorable(q))eligible++;if(t){reviewed+=Number(t.reviewed);attempts+=t.attempts;correct+=t.correct;wrong+=t.wrong;favorites+=Number(t.favorite);mistakes+=Number(t.last==='wrong');}}
-    return {total:items.length,reviewed,attempts,correct,wrong,favorites,mistakes,eligible};
+    let reviewed=0,attempts=0,correct=0,wrong=0,favorites=0,mistakes=0,eligible=0,practiceMatches=0,practiceMismatches=0;
+    for(const q of items) {const t=p.stats[q.id];if(isScorable(q))eligible++;if(t){reviewed+=Number(t.reviewed);attempts+=t.attempts;correct+=t.correct;wrong+=t.wrong;favorites+=Number(t.favorite);mistakes+=Number(needsReview(q,t));practiceMatches+=t.practice?.matches??0;practiceMismatches+=t.practice?.mismatches??0;}}
+    return {total:items.length,reviewed,attempts,correct,wrong,favorites,mistakes,eligible,practiceMatches,practiceMismatches};
   }
   function validateProfile(p,db) {
     assert(isObj(p)&&p.schemaVersion===VERSION&&p.datasetId===db.id,'Kopia pochodzi z innej bazy lub wersji.');
@@ -162,7 +213,13 @@
     const qmap=new Map(db.questions.map(q=>[q.id,q]));
     assert(isObj(p.stats)&&Object.keys(p.stats).length<=qmap.size,'Nieprawidłowe statystyki.');
     for(const [id,t] of Object.entries(p.stats)) {assert(qmap.has(id)&&isObj(t)&&typeof t.reviewed==='boolean'&&typeof t.favorite==='boolean'&&int(t.attempts)&&int(t.correct)&&int(t.wrong)&&t.attempts===t.correct+t.wrong&&[null,'correct','wrong'].includes(t.last)&&int(t.lastAt,0,Number.MAX_SAFE_INTEGER),'Nieprawidłowa statystyka '+id);}
-    const sumOk=x=>isObj(x)&&MODES.has(x.mode)&&['full','reduced'].includes(x.bank)&&str(x.domain,10)&&['total','correct','wrong','unscored','unanswered','reviewed','scored','durationMs','endedAt'].every(k=>int(x[k],0,Number.MAX_SAFE_INTEGER))&&x.scored===x.correct+x.wrong&&x.reviewed<=x.total&&x.scored+x.unscored<=x.total&&x.unanswered<=x.total;
+    // New fields are optional: legacy backups and in-progress sessions load unchanged.
+    for(const [id,t] of Object.entries(p.stats)) if(own(t,'practice')) {
+      const x=t.practice,q=qmap.get(id);
+      assert(!isScorable(q)&&feedbackKind(q)!=='unknown'&&isObj(x)&&int(x.matches)&&int(x.mismatches)&&['match','mismatch'].includes(x.last)&&((x.last==='match'&&x.matches>0)||(x.last==='mismatch'&&x.mismatches>0)),'Nieprawidłowa statystyka nauki '+id);
+    }
+    const practiceOk=(x,total)=>isObj(x)&&['answered','matches','mismatches','unknown'].every(k=>int(x[k],0,total))&&x.answered===x.matches+x.mismatches+x.unknown;
+    const sumOk=x=>isObj(x)&&MODES.has(x.mode)&&['full','reduced'].includes(x.bank)&&str(x.domain,10)&&['total','correct','wrong','unscored','unanswered','reviewed','scored','durationMs','endedAt'].every(k=>int(x[k],0,Number.MAX_SAFE_INTEGER))&&x.scored===x.correct+x.wrong&&x.reviewed<=x.total&&x.scored+x.unscored<=x.total&&x.unanswered<=x.total&&(!own(x,'practice')||(modeInteractive(x.mode)&&x.mode!=='exam'&&practiceOk(x.practice,x.total)&&x.practice.answered===x.scored+x.unscored));
     assert(Array.isArray(p.history)&&p.history.length<=100&&p.history.every(sumOk),'Nieprawidłowa historia.');
     const s=p.session;
     if(s!==null) {
@@ -184,5 +241,5 @@
     if(raw.kind==='splunk-trainer-progress'&&raw.schemaVersion===VERSION) {assert(existingDb,'Najpierw zaimportuj odpowiadającą bazę pytań.');return {kind:'progress',db:existingDb,profile:validateProfile(raw.profile,existingDb)};}
     throw new Error('Nie rozpoznano pliku. Wybierz prywatną bazę JSON lub kopię z aplikacji.');
   }
-  return {VERSION,EXAM_COUNT,EXAM_MINUTES,validateDb,validateProfile,parseImport,newProfile,getBank,isScorable,modeInteractive,shuffle,equalSet,grade,statFor,markReviewed,toggleFavorite,record,pool,weightedAllocation,examPlan,startSession,responseFor,select,reveal,check,finish,bankStats,clone};
+  return {VERSION,APP_VERSION,EXAM_COUNT,EXAM_MINUTES,feedbackKind,compareKey,needsReview,sessionMistake,practiceSummary,validateDb,validateProfile,parseImport,newProfile,getBank,isScorable,modeInteractive,shuffle,equalSet,grade,statFor,markReviewed,toggleFavorite,record,pool,weightedAllocation,examPlan,startSession,responseFor,select,reveal,check,finish,bankStats,clone};
 });

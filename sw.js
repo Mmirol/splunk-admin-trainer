@@ -1,13 +1,15 @@
 /* Cache only application assets; question bank and progress stay in IndexedDB. */
 'use strict';
+const VERSION = '1.1.0';
 const PREFIX = 'splunk-admin-trainer:' + self.registration.scope + ':';
-const CACHE = PREFIX + '1.0.0';
-const PATHS = ['./','./index.html','./style.css','./core.js','./app.js','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
-const ASSETS = PATHS.map(p => new URL(p,self.registration.scope).href);
+const CACHE = PREFIX + VERSION;
+const PATHS = ['./','./index.html','./style.css?v='+VERSION,'./core.js?v='+VERSION,'./app.js?v='+VERSION,'./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
+const ASSETS = new Map(PATHS.map(path=>{const url=new URL(path,self.registration.scope);return [url.origin+url.pathname,url.href];}));
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await cache.addAll(ASSETS.map(url => new Request(url,{cache:'reload'})));
+    // Complete shell before activating; do not touch the previous active cache on failure.
+    await cache.addAll([...ASSETS.values()].map(url => new Request(url,{cache:'reload'})));
     await self.skipWaiting();
   })());
 });
@@ -22,11 +24,13 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  const bare = url.origin + url.pathname;
-  if (!ASSETS.includes(bare)) return;
+  const key = ASSETS.get(url.origin+url.pathname);
+  if (!key) return;
+  const requestedVersion=url.searchParams.get('v');
+  if(requestedVersion && requestedVersion!==VERSION) return;
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const saved = await cache.match(bare);
+    const saved = await cache.match(key);
     return saved || fetch(req);
   })());
 });
